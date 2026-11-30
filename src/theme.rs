@@ -32,51 +32,72 @@ pub struct Chrome {
 impl Chrome {
     pub fn new(dark: bool) -> Self {
         let gray = Color32::from_gray;
-        if dark {
-            Self {
-                header: gray(50),
-                track: gray(36),
-                raised: gray(94),
-                line: gray(18),
-                text: gray(230),
-                dim: gray(160),
-            }
+        #[cfg(target_os = "macos")]
+        let (header, track, raised, line, text, dim) = if dark {
+            (50, 36, 94, 18, 230, 160)
         } else {
-            Self {
-                header: gray(246),
-                track: gray(225),
-                raised: gray(255),
-                line: gray(205),
-                text: gray(30),
-                dim: gray(100),
-            }
+            (246, 225, 255, 205, 30, 100)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (header, track, raised, line, text, dim) = if dark {
+            (32, 43, 60, 24, 230, 160)
+        } else {
+            (243, 234, 255, 218, 26, 96)
+        };
+        Self {
+            header: gray(header),
+            track: gray(track),
+            raised: gray(raised),
+            line: gray(line),
+            text: gray(text),
+            dim: gray(dim),
         }
     }
 }
 
-/// The system fonts macOS apps use, ahead of egui's bundled ones, which stay
-/// as fallbacks. A missing file just leaves the bundled font in place.
+/// The system fonts this platform's apps use, ahead of egui's bundled ones,
+/// which stay as fallbacks. A missing file just leaves the bundled font in place.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    for (path, family) in [
-        ("/System/Library/Fonts/SFNS.ttf", FontFamily::Proportional),
-        ("/System/Library/Fonts/SFNSMono.ttf", FontFamily::Monospace),
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
+    for (path, family) in system_fonts() {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let name = path.to_string_lossy().into_owned();
             fonts
                 .font_data
-                .insert(path.into(), egui::FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, path.into());
+                .insert(name.clone(), egui::FontData::from_owned(bytes).into());
+            fonts.families.entry(family).or_default().insert(0, name);
         }
     }
     ctx.set_fonts(fonts);
 }
 
-/// macOS-like colors and shapes, with type sized for reading.
+#[cfg(target_os = "windows")]
+fn system_fonts() -> Vec<(std::path::PathBuf, FontFamily)> {
+    let dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\Windows".into())
+        .join("Fonts");
+    vec![
+        (dir.join("segoeui.ttf"), FontFamily::Proportional),
+        (dir.join("consola.ttf"), FontFamily::Monospace),
+    ]
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_fonts() -> Vec<(std::path::PathBuf, FontFamily)> {
+    vec![
+        (
+            "/System/Library/Fonts/SFNS.ttf".into(),
+            FontFamily::Proportional,
+        ),
+        (
+            "/System/Library/Fonts/SFNSMono.ttf".into(),
+            FontFamily::Monospace,
+        ),
+    ]
+}
+
+/// The platform's colors and shapes, with type sized for reading.
 pub fn apply_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         for (name, font) in [
@@ -94,29 +115,54 @@ pub fn apply_style(ctx: &egui::Context) {
         visuals.panel_fill = if dark { gray(30) } else { gray(255) };
         visuals.window_fill = if dark { gray(44) } else { gray(246) };
         visuals.widgets.noninteractive.fg_stroke.color = if dark { gray(220) } else { gray(30) };
-        visuals.selection.bg_fill = if dark {
-            Color32::from_rgb(63, 99, 139)
+
+        #[cfg(target_os = "macos")]
+        let (selection, hyperlink, cursor, radius) = if dark {
+            (
+                Color32::from_rgb(63, 99, 139),
+                Color32::from_rgb(65, 156, 255),
+                Color32::from_rgb(0, 122, 255),
+                6,
+            )
         } else {
-            Color32::from_rgb(179, 215, 255)
+            (
+                Color32::from_rgb(179, 215, 255),
+                Color32::from_rgb(0, 104, 218),
+                Color32::from_rgb(0, 122, 255),
+                6,
+            )
         };
+        #[cfg(not(target_os = "macos"))]
+        let (selection, hyperlink, cursor, radius) = if dark {
+            (
+                Color32::from_rgb(0, 120, 212),
+                Color32::from_rgb(76, 194, 255),
+                Color32::from_rgb(76, 194, 255),
+                4,
+            )
+        } else {
+            (
+                Color32::from_rgb(204, 232, 255),
+                Color32::from_rgb(0, 102, 204),
+                Color32::from_rgb(0, 120, 212),
+                4,
+            )
+        };
+
+        visuals.selection.bg_fill = selection;
         visuals.selection.stroke.color = if dark { gray(255) } else { gray(0) };
-        visuals.hyperlink_color = if dark {
-            Color32::from_rgb(65, 156, 255)
-        } else {
-            Color32::from_rgb(0, 104, 218)
-        };
-        visuals.text_cursor.stroke.color = Color32::from_rgb(0, 122, 255);
-        let radius = CornerRadius::same(6);
+        visuals.hyperlink_color = hyperlink;
+        visuals.text_cursor.stroke.color = cursor;
         for widget in [
             &mut visuals.widgets.inactive,
             &mut visuals.widgets.hovered,
             &mut visuals.widgets.active,
             &mut visuals.widgets.open,
         ] {
-            widget.corner_radius = radius;
+            widget.corner_radius = CornerRadius::same(radius);
         }
-        visuals.window_corner_radius = CornerRadius::same(10);
-        visuals.menu_corner_radius = CornerRadius::same(8);
+        visuals.window_corner_radius = CornerRadius::same(radius + 4);
+        visuals.menu_corner_radius = CornerRadius::same(radius + 2);
     });
 }
 

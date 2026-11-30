@@ -513,6 +513,23 @@ impl Editor {
             (key, modifiers)
         };
 
+        // Elsewhere Ctrl moves and deletes by word, which macOS does with Alt.
+        let modifiers = if !cfg!(target_os = "macos")
+            && modifiers.command
+            && matches!(
+                key,
+                Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete
+            )
+        {
+            Modifiers {
+                alt: true,
+                command: false,
+                ..modifiers
+            }
+        } else {
+            modifiers
+        };
+
         let head = buffer.selection.head;
         let selected = buffer.selection.range();
         let extend = modifiers.shift;

@@ -1,4 +1,4 @@
-//! The macOS menu bar.
+//! The native macOS menu bar.
 
 use std::sync::mpsc::{Receiver, channel};
 
@@ -6,77 +6,34 @@ use egui::ThemePreference;
 use muda::accelerator::Accelerator;
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
+use super::{Command, entry};
 use crate::app::View;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Command {
-    New,
-    Open,
-    Save,
-    SaveAs,
-    CloseTab,
-    Quit,
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-    View(View),
-    Theme(ThemePreference),
-    Shortcuts,
-}
-
-/// Menu items are identified by their position in this table.
-const COMMANDS: [(Command, &str, &str); 18] = [
-    (Command::New, "New", "Cmd+N"),
-    (Command::Open, "Open…", "Cmd+O"),
-    (Command::Save, "Save", "Cmd+S"),
-    (Command::SaveAs, "Save As…", "Cmd+Shift+S"),
-    (Command::CloseTab, "Close Tab", "Cmd+W"),
-    (Command::Quit, "Quit mde", "Cmd+Q"),
-    (Command::Undo, "Undo", "Cmd+Z"),
-    (Command::Redo, "Redo", "Cmd+Shift+Z"),
-    (Command::Cut, "Cut", "Cmd+X"),
-    (Command::Copy, "Copy", "Cmd+C"),
-    (Command::Paste, "Paste", "Cmd+V"),
-    (Command::SelectAll, "Select All", "Cmd+A"),
-    (Command::View(View::Editor), "Editor", "Cmd+1"),
-    (Command::View(View::Split), "Split", "Cmd+2"),
-    (Command::View(View::Preview), "Preview", "Cmd+3"),
-    (Command::Theme(ThemePreference::Light), "Light", ""),
-    (Command::Theme(ThemePreference::Dark), "Dark", ""),
-    (Command::Theme(ThemePreference::System), "System", ""),
-];
-
-fn entry(command: Command) -> (String, &'static str, Option<Accelerator>) {
-    let (index, (_, title, keys)) = COMMANDS
-        .iter()
-        .enumerate()
-        .find(|(_, (c, _, _))| *c == command)
-        .unwrap_or((
-            COMMANDS.len(),
-            &(Command::Shortcuts, "Keyboard Shortcuts", ""),
-        ));
-    (index.to_string(), title, keys.parse().ok())
-}
-
+/// Menu items carry their position in the table as their id.
 fn command(id: &str) -> Option<Command> {
     let index: usize = id.parse().ok()?;
-    match COMMANDS.get(index) {
+    match crate::menu::COMMANDS.get(index) {
         Some((command, _, _)) => Some(*command),
-        None => (index == COMMANDS.len()).then_some(Command::Shortcuts),
+        None => (index == crate::menu::COMMANDS.len()).then_some(Command::Shortcuts),
+    }
+}
+
+fn accelerator(keys: &str) -> Option<Accelerator> {
+    if keys.is_empty() {
+        None
+    } else {
+        format!("Cmd+{keys}").parse().ok()
     }
 }
 
 fn item(command: Command) -> MenuItem {
     let (id, title, keys) = entry(command);
-    MenuItem::with_id(id, title, true, keys)
+    MenuItem::with_id(id, title, true, accelerator(keys))
 }
 
 fn check(command: Command) -> CheckMenuItem {
     let (id, title, keys) = entry(command);
-    CheckMenuItem::with_id(id, title, true, false, keys)
+    CheckMenuItem::with_id(id, title, true, false, accelerator(keys))
 }
 
 fn separator() -> PredefinedMenuItem {
@@ -262,10 +219,10 @@ mod tests {
 
     #[test]
     fn every_item_maps_back_to_its_command_and_has_a_valid_shortcut() {
-        for (command_in, _, keys) in COMMANDS {
-            let (id, _, accelerator) = entry(command_in);
+        for (command_in, _, keys) in crate::menu::COMMANDS {
+            let (id, _, _) = entry(command_in);
             assert_eq!(command(&id), Some(command_in));
-            assert_eq!(accelerator.is_some(), !keys.is_empty(), "{keys}");
+            assert_eq!(accelerator(keys).is_some(), !keys.is_empty(), "{keys}");
         }
         let (id, _, _) = entry(Command::Shortcuts);
         assert_eq!(command(&id), Some(Command::Shortcuts));

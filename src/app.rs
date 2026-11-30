@@ -9,7 +9,9 @@ use egui_commonmark::CommonMarkCache;
 use crate::chrome;
 use crate::document::Document;
 use crate::editor::Editor;
-use crate::menu::{Command, MenuBar};
+use crate::menu::Command;
+#[cfg(target_os = "macos")]
+use crate::menu::MenuBar;
 use crate::preview::mermaid::Diagrams;
 use crate::preview::view::Preview;
 use crate::theme;
@@ -18,13 +20,18 @@ use crate::worker::Worker;
 /// Seconds after the last scroll input during which the panes keep syncing.
 const SCROLL_SETTLE: f64 = 0.3;
 
-const SHORTCUTS: &str = "\
-Cmd+1, 2, 3 — Editor, Split, Preview
-Cmd+N, O — New, Open
-Cmd+S, Shift+Cmd+S — Save, Save As
-Cmd+W, Q — Close tab, Quit
-Cmd+Z, Shift+Cmd+Z — Undo, Redo
-Tab, Shift+Tab — Indent, Outdent";
+fn shortcuts_text() -> String {
+    let k = crate::menu::COMMAND_KEY;
+    format!(
+        "\
+{k}+1, 2, 3 — Editor, Split, Preview
+{k}+N, O — New, Open
+{k}+S, Shift+{k}+S — Save, Save As
+{k}+W, Q — Close tab, Quit
+{k}+Z, Shift+{k}+Z — Undo, Redo
+Tab, Shift+Tab — Indent, Outdent"
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -103,7 +110,11 @@ pub struct App {
     started: Option<Instant>,
     title: String,
     /// Absent in headless tests.
+    #[cfg(target_os = "macos")]
     menu: Option<MenuBar>,
+    /// Commands chosen from the drawn menu bar, applied to the next frame's
+    /// input so they reach the editor as the events it already understands.
+    menu_commands: Vec<Command>,
     /// Actions chosen from the menu bar, run during the next frame.
     pending: Vec<Action>,
 }
@@ -122,6 +133,7 @@ impl App {
         };
         let mut app = Self::with_context(&cc.egui_ctx, view, theme);
         app.started = Some(started);
+        #[cfg(target_os = "macos")]
         match MenuBar::install(&cc.egui_ctx) {
             Ok(menu) => app.menu = Some(menu),
             Err(e) => eprintln!("mde: could not create the menu bar: {e}"),
@@ -149,7 +161,9 @@ impl App {
             last_caret_move: f64::NEG_INFINITY,
             started: None,
             title: String::new(),
+            #[cfg(target_os = "macos")]
             menu: None,
+            menu_commands: Vec::new(),
             pending: Vec::new(),
         }
     }
@@ -305,9 +319,13 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let doc = &self.tabs[self.active].doc;
         let (title, dirty) = (doc.title(), doc.is_dirty());
-        chrome::header(ui, &title, dirty, &mut self.view, &mut self.theme);
+        let commands = chrome::header(ui, &title, dirty, &mut self.view, &mut self.theme);
+        if !commands.is_empty() {
+            self.menu_commands.extend(commands);
+            ui.ctx().request_repaint();
+        }
 
-        // As in other Mac apps, tabs appear once there is more than one.
+        // Tabs appear once there is more than one file open.
         if self.tabs.len() < 2 {
             return None;
         }
@@ -360,7 +378,11 @@ impl App {
                 self.theme = theme;
                 ctx.set_theme(theme);
             }
-            Command::Shortcuts => self.dialog = Some(Dialog::Message(SHORTCUTS.into())),
+            Command::Shortcuts => self.dialog = Some(Dialog::Message(shortcuts_text())),
+            Command::Fullscreen => {
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
             Command::New => self.pending.push(Action::New),
             Command::Open => self.pending.push(Action::Open),
             Command::Save => self.pending.push(Action::Save),
@@ -373,12 +395,15 @@ impl App {
         }
     }
 
-    /// Runs a system file dialog with the menu bar it needs.
+    /// Runs a system file dialog. macOS swaps in the menu bar whose Edit items
+    /// serve the dialog's own text fields.
     fn system_dialog<T>(&self, show: impl FnOnce() -> T) -> T {
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             menu.use_dialog_menu(true);
         }
         let result = show();
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             menu.use_dialog_menu(false);
         }
@@ -386,6 +411,7 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
+        let perf_start = self.perf.then(Instant::now);
         // Read before drawing: scroll areas consume the scroll delta. The window
         // stays open briefly because a pane moves a frame after its input.
         let (now, scroll_input) = ui.input(|i| {
@@ -469,6 +495,14 @@ impl App {
             if scrolling {
                 ui.ctx().request_repaint();
             }
+        }
+        if let Some(start) = perf_start
+            && scroll_input
+        {
+            eprintln!(
+                "perf: scroll frame {:.1} ms ({view:?})",
+                start.elapsed().as_secs_f64() * 1e3
+            );
         }
     }
 
@@ -622,6 +656,7 @@ impl App {
         for action in actions {
             self.run(&ctx, action);
         }
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             menu.sync(self.view, self.theme, false);
         }
@@ -661,16 +696,19 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let commands: Vec<Command> = match &self.menu {
-            Some(menu) => menu.commands().collect(),
-            None => return,
-        };
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut commands = std::mem::take(&mut self.menu_commands);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &self.menu {
+            commands.extend(menu.commands());
+        }
         if commands.is_empty() {
             return;
         }
         for command in commands {
             self.menu_command(ctx, command, input);
         }
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             menu.sync(self.view, self.theme, true);
         }
@@ -782,6 +820,18 @@ mod tests {
         assert!(matches!(app.dialog, Some(Dialog::ConfirmClose(_))));
         // Nothing gets past an open dialog.
         choose(&mut app, Command::New);
+        assert_eq!(app.tabs.len(), 2);
+    }
+
+    #[test]
+    fn queued_menu_commands_run_on_the_next_frame() {
+        let (ctx, mut app) = app(View::Split);
+        frame(&ctx, &mut app, vec![]);
+        app.menu_commands.push(Command::New);
+        let mut input = egui::RawInput::default();
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+        assert!(app.menu_commands.is_empty(), "the queue must drain once");
+        frame(&ctx, &mut app, input.events);
         assert_eq!(app.tabs.len(), 2);
     }
 
