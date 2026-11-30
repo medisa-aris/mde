@@ -32,13 +32,20 @@ fn viewport() -> egui::ViewportBuilder {
 }
 
 /// wgpu's default enumeration can settle on a Vulkan driver that crashes on
-/// some Windows machines. DX12 is the native backend; GL stays as a fallback.
-/// `WGPU_BACKEND` still overrides this.
+/// some Windows machines, so the app names its backend. It asks for the
+/// low-power GPU, because creating a DX12 device on the high-performance one
+/// fails with `Device(Lost)` on some multi-GPU machines. `WGPU_BACKEND` and
+/// `WGPU_POWER_PREF` override both choices.
 #[cfg(target_os = "windows")]
-fn prefer_dx12(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
+fn with_backend(
+    mut options: eframe::NativeOptions,
+    backend: eframe::wgpu::Backends,
+) -> eframe::NativeOptions {
+    use eframe::wgpu::{Backends, PowerPreference};
+
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env()
-            .unwrap_or(eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL);
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(backend);
+        setup.power_preference = PowerPreference::from_env().unwrap_or(PowerPreference::LowPower);
     }
     options
 }
@@ -52,26 +59,41 @@ fn main() -> eframe::Result {
         .map(PathBuf::from)
         .collect();
 
-    let options = eframe::NativeOptions {
+    let options = || eframe::NativeOptions {
         viewport: viewport(),
         ..Default::default()
     };
+    let run = |options: eframe::NativeOptions| {
+        let files = files.clone();
+        eframe::run_native(
+            "mde",
+            options,
+            Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, started)))),
+        )
+    };
+
     // winit's default macOS menu has a Quit item that ends the process at once,
     // skipping the unsaved-changes prompt. The app installs its own menu.
     #[cfg(target_os = "macos")]
-    let options = eframe::NativeOptions {
+    return run(eframe::NativeOptions {
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS as _;
             builder.with_default_menu(false);
         })),
-        ..options
-    };
-    #[cfg(target_os = "windows")]
-    let options = prefer_dx12(options);
+        ..options()
+    });
 
-    eframe::run_native(
-        "mde",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, started)))),
-    )
+    // OpenGL starts much faster than DX12. DX12 is only loaded if OpenGL cannot
+    // be set up, since merely enumerating it alongside slows every launch.
+    #[cfg(target_os = "windows")]
+    return match run(with_backend(options(), eframe::wgpu::Backends::GL)) {
+        Err(eframe::Error::Wgpu(error)) => {
+            eprintln!("OpenGL failed ({error}), trying DirectX 12");
+            run(with_backend(options(), eframe::wgpu::Backends::DX12))
+        }
+        result => result,
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    run(options())
 }

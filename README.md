@@ -40,9 +40,13 @@ Cmd on macOS, Ctrl on Windows.
 
 ## Rendering
 
-The UI is drawn with egui over wgpu, so it uses Metal on macOS and DirectX 12 on
-Windows, with OpenGL as a fallback. Set `WGPU_BACKEND` (`dx12`, `gl`, `vulkan`,
-`metal`) to override the choice.
+The UI is drawn with egui over wgpu, so it uses Metal on macOS and OpenGL on
+Windows, with DirectX 12 as a fallback. Set `WGPU_BACKEND` (`dx12`, `gl`,
+`vulkan`, `metal`) to override the choice.
+
+On Windows the app prefers the low-power GPU, because starting DirectX 12 on the
+high-performance one fails on some multi-GPU machines. Set
+`WGPU_POWER_PREF=high` to override it.
 
 ## Known limits
 
