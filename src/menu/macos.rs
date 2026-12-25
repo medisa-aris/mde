@@ -107,6 +107,10 @@ impl MenuBar {
                 &item(Command::Copy),
                 &item(Command::Paste),
                 &item(Command::SelectAll),
+                &separator(),
+                &item(Command::Find),
+                &item(Command::FindNext),
+                &item(Command::FindPrevious),
             ],
         )?;
         let views = [View::Editor, View::Split, View::Preview].map(|v| check(Command::View(v)));

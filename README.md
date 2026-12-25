@@ -37,6 +37,9 @@ Cmd on macOS, Ctrl on Windows.
 | Cmd/Ctrl+N / O | New / Open |
 | Cmd/Ctrl+S / Shift+Cmd/Ctrl+S | Save / Save As |
 | Cmd/Ctrl+W / Q | Close tab / Quit |
+| Cmd/Ctrl+F | Find |
+| Cmd/Ctrl+G / Shift+Cmd/Ctrl+G (or F3 / Shift+F3) | Next / previous match |
+| Esc | Close the find bar |
 
 ## Rendering
 

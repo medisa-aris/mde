@@ -28,6 +28,9 @@ pub enum Command {
     Copy,
     Paste,
     SelectAll,
+    Find,
+    FindNext,
+    FindPrevious,
     View(View),
     Theme(ThemePreference),
     Fullscreen,
@@ -47,7 +50,7 @@ const QUIT: &str = "Exit";
 
 /// Menu items are identified by their position in this table. The last field
 /// holds the shortcut's keys, without the platform's command key.
-const COMMANDS: [(Command, &str, &str); 19] = [
+const COMMANDS: [(Command, &str, &str); 22] = [
     (Command::New, "New", "N"),
     (Command::Open, "Open…", "O"),
     (Command::Save, "Save", "S"),
@@ -60,6 +63,9 @@ const COMMANDS: [(Command, &str, &str); 19] = [
     (Command::Copy, "Copy", "C"),
     (Command::Paste, "Paste", "V"),
     (Command::SelectAll, "Select All", "A"),
+    (Command::Find, "Find…", "F"),
+    (Command::FindNext, "Find Next", "G"),
+    (Command::FindPrevious, "Find Previous", "Shift+G"),
     (Command::View(View::Editor), "Editor", "1"),
     (Command::View(View::Split), "Split", "2"),
     (Command::View(View::Preview), "Preview", "3"),

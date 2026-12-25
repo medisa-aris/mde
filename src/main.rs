@@ -5,6 +5,7 @@ mod app;
 mod chrome;
 mod document;
 mod editor;
+mod find;
 mod menu;
 mod preview;
 mod theme;
@@ -21,6 +22,15 @@ fn viewport() -> egui::ViewportBuilder {
         .with_title("mde")
         .with_inner_size([1100.0, 750.0])
         .with_min_inner_size([480.0, 320.0]);
+    // macOS takes the Dock icon from the app bundle; empty icon data keeps
+    // eframe from replacing it with its own.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon(egui::IconData::default());
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+            .expect("assets/icon.png is a valid PNG"),
+    );
     // macOS hides the system title bar; the app draws a header behind the
     // traffic lights. Elsewhere the system keeps its own title bar.
     #[cfg(target_os = "macos")]

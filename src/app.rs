@@ -9,6 +9,7 @@ use egui_commonmark::CommonMarkCache;
 use crate::chrome;
 use crate::document::Document;
 use crate::editor::Editor;
+use crate::find::{self, Find};
 use crate::menu::Command;
 #[cfg(target_os = "macos")]
 use crate::menu::MenuBar;
@@ -29,6 +30,9 @@ fn shortcuts_text() -> String {
 {k}+S, Shift+{k}+S — Save, Save As
 {k}+W, Q — Close tab, Quit
 {k}+Z, Shift+{k}+Z — Undo, Redo
+{k}+F — Find
+{k}+G, Shift+{k}+G (or F3) — Next, previous match
+Esc — Close the find bar
 Tab, Shift+Tab — Indent, Outdent"
     )
 }
@@ -98,6 +102,7 @@ pub struct App {
     view: View,
     theme: ThemePreference,
     dialog: Option<Dialog>,
+    find: Find,
     allow_close: bool,
     worker: Worker,
     markdown_cache: Option<CommonMarkCache>,
@@ -152,6 +157,7 @@ impl App {
             view,
             theme,
             dialog: None,
+            find: Find::default(),
             allow_close: false,
             worker: Worker::spawn(move || repaint.request_repaint()),
             markdown_cache: None,
@@ -298,6 +304,20 @@ impl App {
             }
         }
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        if pressed(Modifiers::COMMAND, Key::F) {
+            self.open_find();
+        }
+        // The Shift variants must be tested first.
+        if pressed(shift, Key::G) || pressed(Modifiers::SHIFT, Key::F3) {
+            self.find_step(true);
+        } else if pressed(Modifiers::COMMAND, Key::G) || pressed(Modifiers::NONE, Key::F3) {
+            self.find_step(false);
+        }
+        // Escape belongs to an open menu first.
+        if self.find.open && !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape)
+        {
+            self.close_find(ctx);
+        }
         // The Shift variant must be tested first.
         if pressed(shift, Key::S) {
             Some(Action::SaveAs)
@@ -313,6 +333,91 @@ impl App {
             Some(Action::Quit)
         } else {
             None
+        }
+    }
+
+    /// Shows the find bar, starting from the selected text if there is any.
+    fn open_find(&mut self) {
+        // Matches are shown in the source, so the editor has to be visible.
+        if self.view == View::Preview {
+            self.view = View::Split;
+        }
+        let tab = &self.tabs[self.active];
+        if let Some(selected) = tab.doc.text.get(tab.editor.selection())
+            && !selected.is_empty()
+            && !selected.contains('\n')
+        {
+            self.find.query = selected.to_owned();
+        }
+        self.find.open = true;
+        self.find.focus = true;
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.find.open = false;
+        let id = egui::Id::unique(("editor", self.tabs[self.active].doc.id));
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// Selects the next or previous match.
+    fn find_step(&mut self, backwards: bool) {
+        if !self.find.open || self.view == View::Preview {
+            self.open_find();
+        }
+        let tab = &mut self.tabs[self.active];
+        self.find
+            .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+        let selection = tab.editor.selection();
+        let found = if backwards {
+            find::before(&self.find.matches, selection.start)
+        } else {
+            find::at_or_after(&self.find.matches, selection.end)
+        };
+        if let Some(found) = found {
+            tab.editor.select(found);
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        if self.view == View::Preview {
+            self.find.open = false;
+        }
+        if !self.find.open {
+            let tab = &mut self.tabs[self.active];
+            tab.editor.highlight(tab.doc.revision(), [].into());
+            return;
+        }
+        let interactive = self.dialog.is_none();
+        let tab = &mut self.tabs[self.active];
+        self.find
+            .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+        let selection = tab.editor.selection();
+        let request = egui::Panel::top("find")
+            .show(ui, |ui| {
+                ui.add_enabled_ui(interactive, |ui| self.find.bar(ui, &selection))
+                    .inner
+            })
+            .inner;
+        match request {
+            Some(find::Request::Changed) => {
+                self.find
+                    .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+                // Staying at the current start lets a longer query keep it.
+                if let Some(found) = find::at_or_after(&self.find.matches, selection.start) {
+                    tab.editor.select(found);
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(find::Request::Next) => self.find_step(false),
+            Some(find::Request::Previous) => self.find_step(true),
+            Some(find::Request::Close) => self.close_find(ui.ctx()),
+            None => {}
+        }
+        let tab = &mut self.tabs[self.active];
+        tab.editor
+            .highlight(tab.doc.revision(), self.find.matches.clone());
+        if !self.find.open {
+            tab.editor.highlight(tab.doc.revision(), [].into());
         }
     }
 
@@ -369,6 +474,9 @@ impl App {
             Command::Undo => key(Modifiers::COMMAND, Key::Z),
             Command::Redo => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
             Command::SelectAll => key(Modifiers::COMMAND, Key::A),
+            Command::Find => self.open_find(),
+            Command::FindNext => self.find_step(false),
+            Command::FindPrevious => self.find_step(true),
             Command::Cut => input.events.push(egui::Event::Cut),
             Command::Copy => input.events.push(egui::Event::Copy),
             // The window system answers with a paste event.
@@ -660,6 +768,7 @@ impl App {
         if let Some(menu) = &mut self.menu {
             menu.sync(self.view, self.theme, false);
         }
+        self.find_bar(ui);
         self.body(ui);
         self.dialogs(&ctx);
 
@@ -787,6 +896,41 @@ mod tests {
         press(&ctx, &mut app, cmd, Key::W);
         assert!(matches!(app.dialog, Some(Dialog::ConfirmClose(_))));
         assert_eq!(app.tabs.len(), 1, "an unsaved tab must stay open");
+    }
+
+    #[test]
+    fn find_selects_matches_and_wraps() {
+        let (ctx, mut app) = app(View::Preview);
+        let cmd = Modifiers::COMMAND;
+        app.tabs[0].doc.text = "cat dog Cat dog cat".to_owned();
+        app.tabs[0].doc.mark_changed();
+        frame(&ctx, &mut app, vec![]);
+
+        press(&ctx, &mut app, cmd, Key::F);
+        assert!(app.find.open);
+        assert_eq!(app.view, View::Split, "the source must be visible");
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("cat".into())]);
+        assert_eq!(app.find.matches.len(), 3);
+        let selected = |app: &App| app.tabs[0].editor.selection();
+        assert_eq!(selected(&app), 0..3);
+
+        press(&ctx, &mut app, Modifiers::NONE, Key::Enter);
+        assert_eq!(selected(&app), 8..11);
+        frame(&ctx, &mut app, vec![]);
+        press(&ctx, &mut app, Modifiers::NONE, Key::Enter);
+        assert_eq!(selected(&app), 16..19, "Enter must keep the field focused");
+        press(&ctx, &mut app, cmd, Key::G);
+        assert_eq!(selected(&app), 0..3);
+        press(&ctx, &mut app, cmd | Modifiers::SHIFT, Key::G);
+        assert_eq!(selected(&app), 16..19);
+
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(!app.find.open);
+        // Typing goes to the editor again, over the selected match.
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("cow".into())]);
+        assert_eq!(app.tabs[0].doc.text, "cat dog Cat dog cow");
     }
 
     #[test]

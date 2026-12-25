@@ -30,6 +30,10 @@ pub fn bar(ui: &mut egui::Ui, view: View, theme: ThemePreference) -> Vec<Command
             item(ui, &mut chosen, Command::Copy);
             item(ui, &mut chosen, Command::Paste);
             item(ui, &mut chosen, Command::SelectAll);
+            ui.separator();
+            item(ui, &mut chosen, Command::Find);
+            item(ui, &mut chosen, Command::FindNext);
+            item(ui, &mut chosen, Command::FindPrevious);
         });
         ui.menu_button("View", |ui| {
             for v in [View::Editor, View::Split, View::Preview] {
