@@ -179,14 +179,9 @@ fn spawn(ctx: egui::Context) -> Worker {
 
 fn load_fonts() -> Result<NativeFontContext, String> {
     let mut options = NativeFontOptions::default();
-    for name in [
-        "Trebuchet MS.ttf",
-        "Trebuchet MS Bold.ttf",
-        "Arial.ttf",
-        "Arial Bold.ttf",
-        "Courier New.ttf",
-    ] {
-        let path = std::path::Path::new("/System/Library/Fonts/Supplemental").join(name);
+    let (dir, names) = font_sources();
+    for name in names {
+        let path = dir.join(name);
         if path.exists() {
             options = options.with_font_file(path);
         }
@@ -194,6 +189,40 @@ fn load_fonts() -> Result<NativeFontContext, String> {
     options
         .load(&OperationControl::new())
         .map_err(|e| format!("could not load fonts: {e}"))
+}
+
+/// The faces the diagram renderer measures with, from the platform's own font
+/// directory.
+#[cfg(target_os = "windows")]
+fn font_sources() -> (std::path::PathBuf, [&'static str; 5]) {
+    let dir = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\Windows".into())
+        .join("Fonts");
+    (
+        dir,
+        [
+            "trebuc.ttf",
+            "trebucbd.ttf",
+            "arial.ttf",
+            "arialbd.ttf",
+            "cour.ttf",
+        ],
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn font_sources() -> (std::path::PathBuf, [&'static str; 5]) {
+    (
+        "/System/Library/Fonts/Supplemental".into(),
+        [
+            "Trebuchet MS.ttf",
+            "Trebuchet MS Bold.ttf",
+            "Arial.ttf",
+            "Arial Bold.ttf",
+            "Courier New.ttf",
+        ],
+    )
 }
 
 fn render(

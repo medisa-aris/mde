@@ -49,6 +49,10 @@ pub struct Editor {
     blink_from: f64,
     /// Scroll so that the caret is visible.
     reveal: bool,
+    /// A selection asked for from outside, applied on the next frame.
+    select: Option<Range<usize>>,
+    /// Search matches to mark, and the revision they were found in.
+    highlights: (u64, Arc<[Range<usize>]>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,6 +136,25 @@ impl Layout<'_> {
 }
 
 impl Editor {
+    /// The selected bytes.
+    pub fn selection(&self) -> Range<usize> {
+        self.select.clone().unwrap_or_else(|| {
+            self.buffer
+                .as_ref()
+                .map_or(0..0, |b| b.selection.range())
+        })
+    }
+
+    /// Selects `range` and scrolls to it.
+    pub fn select(&mut self, range: Range<usize>) {
+        self.select = Some(range);
+    }
+
+    /// Marks `ranges`, byte ranges in the document as of `revision`.
+    pub fn highlight(&mut self, revision: u64, ranges: Arc<[Range<usize>]>) {
+        self.highlights = (revision, ranges);
+    }
+
     /// `scroll_to_char` moves the view so that character is at the top.
     pub fn show(
         &mut self,
@@ -157,6 +180,19 @@ impl Editor {
                 followed_caret,
             };
         };
+
+        if let Some(range) = self.select.take()
+            && doc.text.get(range.clone()).is_some()
+        {
+            buffer.selection = Selection {
+                anchor: range.start,
+                head: range.end,
+            };
+            buffer.seal();
+            self.row_end = false;
+            self.desired_x = None;
+            self.reveal = true;
+        }
 
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let style = Style::new(
@@ -513,6 +549,23 @@ impl Editor {
             (key, modifiers)
         };
 
+        // Elsewhere Ctrl moves and deletes by word, which macOS does with Alt.
+        let modifiers = if !cfg!(target_os = "macos")
+            && modifiers.command
+            && matches!(
+                key,
+                Key::ArrowLeft | Key::ArrowRight | Key::Backspace | Key::Delete
+            )
+        {
+            Modifiers {
+                alt: true,
+                command: false,
+                ..modifiers
+            }
+        } else {
+            modifiers
+        };
+
         let head = buffer.selection.head;
         let selected = buffer.selection.range();
         let extend = modifiers.shift;
@@ -705,6 +758,14 @@ impl Editor {
         let head_line = buffer.line_of(head);
         let mut caret = None;
         let mut resized = false;
+        // Matches from before an edit in this frame no longer line up.
+        let (revision, highlights) = &self.highlights;
+        let highlights: &[Range<usize>] = if *revision == self.revision {
+            highlights
+        } else {
+            &[]
+        };
+        let found = egui::Color32::from_rgba_unmultiplied(255, 185, 0, 90);
 
         let (mut line, mut top) = layout.line_at(buffer, (viewport.top() - PADDING).max(0.0));
         while line < buffer.lines().len() && top <= viewport.bottom() {
@@ -722,6 +783,15 @@ impl Editor {
                     .count()
             };
 
+            let first = highlights.partition_point(|m| m.end <= bytes.start);
+            for m in highlights[first..]
+                .iter()
+                .take_while(|m| m.start < bytes.end)
+            {
+                for rect in span_rects(&galley, column(m.start)..column(m.end), false) {
+                    painter.rect_filled(rect.translate(at.to_vec2()), 0.0, found);
+                }
+            }
             if selection.start <= bytes.end && selection.end > bytes.start {
                 let newline = selection.end > bytes.end;
                 let range = column(selection.start)..column(selection.end);

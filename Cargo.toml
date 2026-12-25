@@ -17,6 +17,10 @@ syntect = "5.3"
 unicode-segmentation = "1"
 winit = "0.30"
 
+# Puts the icon into mde.exe; does nothing when building for other systems.
+[build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 lto = "thin"
 strip = true

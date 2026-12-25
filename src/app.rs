@@ -9,7 +9,10 @@ use egui_commonmark::CommonMarkCache;
 use crate::chrome;
 use crate::document::Document;
 use crate::editor::Editor;
-use crate::menu::{Command, MenuBar};
+use crate::find::{self, Find};
+use crate::menu::Command;
+#[cfg(target_os = "macos")]
+use crate::menu::MenuBar;
 use crate::preview::mermaid::Diagrams;
 use crate::preview::view::Preview;
 use crate::theme;
@@ -18,13 +21,21 @@ use crate::worker::Worker;
 /// Seconds after the last scroll input during which the panes keep syncing.
 const SCROLL_SETTLE: f64 = 0.3;
 
-const SHORTCUTS: &str = "\
-Cmd+1, 2, 3 — Editor, Split, Preview
-Cmd+N, O — New, Open
-Cmd+S, Shift+Cmd+S — Save, Save As
-Cmd+W, Q — Close tab, Quit
-Cmd+Z, Shift+Cmd+Z — Undo, Redo
-Tab, Shift+Tab — Indent, Outdent";
+fn shortcuts_text() -> String {
+    let k = crate::menu::COMMAND_KEY;
+    format!(
+        "\
+{k}+1, 2, 3 — Editor, Split, Preview
+{k}+N, O — New, Open
+{k}+S, Shift+{k}+S — Save, Save As
+{k}+W, Q — Close tab, Quit
+{k}+Z, Shift+{k}+Z — Undo, Redo
+{k}+F — Find
+{k}+G, Shift+{k}+G (or F3) — Next, previous match
+Esc — Close the find bar
+Tab, Shift+Tab — Indent, Outdent"
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -91,6 +102,7 @@ pub struct App {
     view: View,
     theme: ThemePreference,
     dialog: Option<Dialog>,
+    find: Find,
     allow_close: bool,
     worker: Worker,
     markdown_cache: Option<CommonMarkCache>,
@@ -103,7 +115,11 @@ pub struct App {
     started: Option<Instant>,
     title: String,
     /// Absent in headless tests.
+    #[cfg(target_os = "macos")]
     menu: Option<MenuBar>,
+    /// Commands chosen from the drawn menu bar, applied to the next frame's
+    /// input so they reach the editor as the events it already understands.
+    menu_commands: Vec<Command>,
     /// Actions chosen from the menu bar, run during the next frame.
     pending: Vec<Action>,
 }
@@ -122,6 +138,7 @@ impl App {
         };
         let mut app = Self::with_context(&cc.egui_ctx, view, theme);
         app.started = Some(started);
+        #[cfg(target_os = "macos")]
         match MenuBar::install(&cc.egui_ctx) {
             Ok(menu) => app.menu = Some(menu),
             Err(e) => eprintln!("mde: could not create the menu bar: {e}"),
@@ -140,6 +157,7 @@ impl App {
             view,
             theme,
             dialog: None,
+            find: Find::default(),
             allow_close: false,
             worker: Worker::spawn(move || repaint.request_repaint()),
             markdown_cache: None,
@@ -149,7 +167,9 @@ impl App {
             last_caret_move: f64::NEG_INFINITY,
             started: None,
             title: String::new(),
+            #[cfg(target_os = "macos")]
             menu: None,
+            menu_commands: Vec::new(),
             pending: Vec::new(),
         }
     }
@@ -284,6 +304,20 @@ impl App {
             }
         }
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        if pressed(Modifiers::COMMAND, Key::F) {
+            self.open_find();
+        }
+        // The Shift variants must be tested first.
+        if pressed(shift, Key::G) || pressed(Modifiers::SHIFT, Key::F3) {
+            self.find_step(true);
+        } else if pressed(Modifiers::COMMAND, Key::G) || pressed(Modifiers::NONE, Key::F3) {
+            self.find_step(false);
+        }
+        // Escape belongs to an open menu first.
+        if self.find.open && !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape)
+        {
+            self.close_find(ctx);
+        }
         // The Shift variant must be tested first.
         if pressed(shift, Key::S) {
             Some(Action::SaveAs)
@@ -302,12 +336,101 @@ impl App {
         }
     }
 
+    /// Shows the find bar, starting from the selected text if there is any.
+    fn open_find(&mut self) {
+        // Matches are shown in the source, so the editor has to be visible.
+        if self.view == View::Preview {
+            self.view = View::Split;
+        }
+        let tab = &self.tabs[self.active];
+        if let Some(selected) = tab.doc.text.get(tab.editor.selection())
+            && !selected.is_empty()
+            && !selected.contains('\n')
+        {
+            self.find.query = selected.to_owned();
+        }
+        self.find.open = true;
+        self.find.focus = true;
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.find.open = false;
+        let id = egui::Id::unique(("editor", self.tabs[self.active].doc.id));
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// Selects the next or previous match.
+    fn find_step(&mut self, backwards: bool) {
+        if !self.find.open || self.view == View::Preview {
+            self.open_find();
+        }
+        let tab = &mut self.tabs[self.active];
+        self.find
+            .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+        let selection = tab.editor.selection();
+        let found = if backwards {
+            find::before(&self.find.matches, selection.start)
+        } else {
+            find::at_or_after(&self.find.matches, selection.end)
+        };
+        if let Some(found) = found {
+            tab.editor.select(found);
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut egui::Ui) {
+        if self.view == View::Preview {
+            self.find.open = false;
+        }
+        if !self.find.open {
+            let tab = &mut self.tabs[self.active];
+            tab.editor.highlight(tab.doc.revision(), [].into());
+            return;
+        }
+        let interactive = self.dialog.is_none();
+        let tab = &mut self.tabs[self.active];
+        self.find
+            .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+        let selection = tab.editor.selection();
+        let request = egui::Panel::top("find")
+            .show(ui, |ui| {
+                ui.add_enabled_ui(interactive, |ui| self.find.bar(ui, &selection))
+                    .inner
+            })
+            .inner;
+        match request {
+            Some(find::Request::Changed) => {
+                self.find
+                    .update(tab.doc.id, tab.doc.revision(), &tab.doc.text);
+                // Staying at the current start lets a longer query keep it.
+                if let Some(found) = find::at_or_after(&self.find.matches, selection.start) {
+                    tab.editor.select(found);
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(find::Request::Next) => self.find_step(false),
+            Some(find::Request::Previous) => self.find_step(true),
+            Some(find::Request::Close) => self.close_find(ui.ctx()),
+            None => {}
+        }
+        let tab = &mut self.tabs[self.active];
+        tab.editor
+            .highlight(tab.doc.revision(), self.find.matches.clone());
+        if !self.find.open {
+            tab.editor.highlight(tab.doc.revision(), [].into());
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let doc = &self.tabs[self.active].doc;
         let (title, dirty) = (doc.title(), doc.is_dirty());
-        chrome::header(ui, &title, dirty, &mut self.view, &mut self.theme);
+        let commands = chrome::header(ui, &title, dirty, &mut self.view, &mut self.theme);
+        if !commands.is_empty() {
+            self.menu_commands.extend(commands);
+            ui.ctx().request_repaint();
+        }
 
-        // As in other Mac apps, tabs appear once there is more than one.
+        // Tabs appear once there is more than one file open.
         if self.tabs.len() < 2 {
             return None;
         }
@@ -351,6 +474,9 @@ impl App {
             Command::Undo => key(Modifiers::COMMAND, Key::Z),
             Command::Redo => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
             Command::SelectAll => key(Modifiers::COMMAND, Key::A),
+            Command::Find => self.open_find(),
+            Command::FindNext => self.find_step(false),
+            Command::FindPrevious => self.find_step(true),
             Command::Cut => input.events.push(egui::Event::Cut),
             Command::Copy => input.events.push(egui::Event::Copy),
             // The window system answers with a paste event.
@@ -360,7 +486,11 @@ impl App {
                 self.theme = theme;
                 ctx.set_theme(theme);
             }
-            Command::Shortcuts => self.dialog = Some(Dialog::Message(SHORTCUTS.into())),
+            Command::Shortcuts => self.dialog = Some(Dialog::Message(shortcuts_text())),
+            Command::Fullscreen => {
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
             Command::New => self.pending.push(Action::New),
             Command::Open => self.pending.push(Action::Open),
             Command::Save => self.pending.push(Action::Save),
@@ -373,12 +503,15 @@ impl App {
         }
     }
 
-    /// Runs a system file dialog with the menu bar it needs.
+    /// Runs a system file dialog. macOS swaps in the menu bar whose Edit items
+    /// serve the dialog's own text fields.
     fn system_dialog<T>(&self, show: impl FnOnce() -> T) -> T {
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             menu.use_dialog_menu(true);
         }
         let result = show();
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &self.menu {
             menu.use_dialog_menu(false);
         }
@@ -386,6 +519,7 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
+        let perf_start = self.perf.then(Instant::now);
         // Read before drawing: scroll areas consume the scroll delta. The window
         // stays open briefly because a pane moves a frame after its input.
         let (now, scroll_input) = ui.input(|i| {
@@ -469,6 +603,14 @@ impl App {
             if scrolling {
                 ui.ctx().request_repaint();
             }
+        }
+        if let Some(start) = perf_start
+            && scroll_input
+        {
+            eprintln!(
+                "perf: scroll frame {:.1} ms ({view:?})",
+                start.elapsed().as_secs_f64() * 1e3
+            );
         }
     }
 
@@ -622,9 +764,11 @@ impl App {
         for action in actions {
             self.run(&ctx, action);
         }
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             menu.sync(self.view, self.theme, false);
         }
+        self.find_bar(ui);
         self.body(ui);
         self.dialogs(&ctx);
 
@@ -661,16 +805,19 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let commands: Vec<Command> = match &self.menu {
-            Some(menu) => menu.commands().collect(),
-            None => return,
-        };
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut commands = std::mem::take(&mut self.menu_commands);
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &self.menu {
+            commands.extend(menu.commands());
+        }
         if commands.is_empty() {
             return;
         }
         for command in commands {
             self.menu_command(ctx, command, input);
         }
+        #[cfg(target_os = "macos")]
         if let Some(menu) = &mut self.menu {
             menu.sync(self.view, self.theme, true);
         }
@@ -752,6 +899,41 @@ mod tests {
     }
 
     #[test]
+    fn find_selects_matches_and_wraps() {
+        let (ctx, mut app) = app(View::Preview);
+        let cmd = Modifiers::COMMAND;
+        app.tabs[0].doc.text = "cat dog Cat dog cat".to_owned();
+        app.tabs[0].doc.mark_changed();
+        frame(&ctx, &mut app, vec![]);
+
+        press(&ctx, &mut app, cmd, Key::F);
+        assert!(app.find.open);
+        assert_eq!(app.view, View::Split, "the source must be visible");
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("cat".into())]);
+        assert_eq!(app.find.matches.len(), 3);
+        let selected = |app: &App| app.tabs[0].editor.selection();
+        assert_eq!(selected(&app), 0..3);
+
+        press(&ctx, &mut app, Modifiers::NONE, Key::Enter);
+        assert_eq!(selected(&app), 8..11);
+        frame(&ctx, &mut app, vec![]);
+        press(&ctx, &mut app, Modifiers::NONE, Key::Enter);
+        assert_eq!(selected(&app), 16..19, "Enter must keep the field focused");
+        press(&ctx, &mut app, cmd, Key::G);
+        assert_eq!(selected(&app), 0..3);
+        press(&ctx, &mut app, cmd | Modifiers::SHIFT, Key::G);
+        assert_eq!(selected(&app), 16..19);
+
+        press(&ctx, &mut app, Modifiers::NONE, Key::Escape);
+        assert!(!app.find.open);
+        // Typing goes to the editor again, over the selected match.
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![egui::Event::Text("cow".into())]);
+        assert_eq!(app.tabs[0].doc.text, "cat dog Cat dog cow");
+    }
+
+    #[test]
     fn menu_commands_drive_the_app_and_the_editor() {
         let (ctx, mut app) = app(View::Split);
         frame(&ctx, &mut app, vec![]);
@@ -782,6 +964,18 @@ mod tests {
         assert!(matches!(app.dialog, Some(Dialog::ConfirmClose(_))));
         // Nothing gets past an open dialog.
         choose(&mut app, Command::New);
+        assert_eq!(app.tabs.len(), 2);
+    }
+
+    #[test]
+    fn queued_menu_commands_run_on_the_next_frame() {
+        let (ctx, mut app) = app(View::Split);
+        frame(&ctx, &mut app, vec![]);
+        app.menu_commands.push(Command::New);
+        let mut input = egui::RawInput::default();
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+        assert!(app.menu_commands.is_empty(), "the queue must drain once");
+        frame(&ctx, &mut app, input.events);
         assert_eq!(app.tabs.len(), 2);
     }
 

@@ -99,3 +99,63 @@ fn perf() {
         }
     }
 }
+
+/// Wheel-scroll timing on a real file: `MDE_SCROLL_FILE=path cargo test --release
+/// scroll -- --ignored --nocapture`. Set `MDE_SCROLL_NOTABLES=1` to strip table
+/// rows from the same text, to separate table cost from everything else.
+#[test]
+#[ignore = "timing run, release builds only"]
+fn scroll() {
+    let Ok(path) = std::env::var("MDE_SCROLL_FILE") else {
+        println!("set MDE_SCROLL_FILE to a markdown path");
+        return;
+    };
+    let mut text = std::fs::read_to_string(&path).expect("read the file");
+    if std::env::var_os("MDE_SCROLL_NOTABLES").is_some() {
+        text = text
+            .lines()
+            .map(|l| if l.trim_start().starts_with('|') { "x" } else { l })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    println!("{path}: {} bytes, {} lines", text.len(), text.lines().count());
+
+    for view in [View::Editor, View::Split, View::Preview] {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, view, egui::ThemePreference::Light);
+        app.active_state().0.text = text.clone();
+        app.active_state().0.mark_changed();
+        frame(&ctx, &mut app, vec![]);
+        let start = Instant::now();
+        while view != View::Editor && !app.active_state().1 {
+            std::thread::sleep(Duration::from_millis(1));
+            frame(&ctx, &mut app, vec![]);
+            assert!(start.elapsed() < Duration::from_secs(30));
+        }
+        let pointer = egui::Event::PointerMoved(match view {
+            View::Preview => egui::pos2(600.0, 400.0),
+            _ => egui::pos2(300.0, 400.0),
+        });
+        frame(&ctx, &mut app, vec![pointer.clone()]);
+        for _ in 0..5 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut scroll = Vec::new();
+        for _ in 0..40 {
+            scroll.push(frame(&ctx, &mut app, vec![pointer.clone(), wheel.clone()]));
+        }
+        let idle = median((0..10).map(|_| frame(&ctx, &mut app, vec![])).collect());
+        let worst = scroll.iter().copied().fold(0.0, f64::max);
+        println!(
+            "{view:?}: scroll median {:.1} ms, worst {worst:.1} ms, idle redraw {idle:.1} ms",
+            median(scroll)
+        );
+    }
+}

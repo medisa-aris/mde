@@ -5,9 +5,14 @@ use egui::{Event, ImeEvent, Key, Modifiers, OutputCommand, PointerButton, pos2};
 use super::*;
 
 const CMD: Modifiers = Modifiers::COMMAND;
-const ALT: Modifiers = Modifiers::ALT;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const NONE: Modifiers = Modifiers::NONE;
+/// The platform's word-wise modifier: Alt on macOS, Ctrl elsewhere.
+const WORD: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers::ALT
+} else {
+    CMD
+};
 
 struct Harness {
     ctx: egui::Context,
@@ -79,6 +84,15 @@ impl Harness {
         self.frame(vec![Event::Text(text.to_owned())]);
     }
 
+    /// Moves to the start or end of the wrapped row, which each platform binds
+    /// to its own keys.
+    fn row_edge(&mut self, forward: bool) {
+        #[cfg(target_os = "macos")]
+        self.key(CMD, if forward { Key::ArrowRight } else { Key::ArrowLeft });
+        #[cfg(not(target_os = "macos"))]
+        self.key(NONE, if forward { Key::End } else { Key::Home });
+    }
+
     fn selection(&self) -> Selection {
         self.editor.buffer.as_ref().unwrap().selection
     }
@@ -147,18 +161,28 @@ fn arrows_move_by_character_word_line_and_document() {
     let mut h = Harness::new("one two\nthree");
     h.key(NONE, Key::ArrowRight);
     assert_eq!(h.head(), 1);
-    h.key(ALT, Key::ArrowRight);
+    h.key(WORD, Key::ArrowRight);
     assert_eq!(h.head(), 3);
-    h.key(CMD, Key::ArrowRight);
+    h.row_edge(true);
     assert_eq!(h.head(), 7);
     h.key(NONE, Key::ArrowDown);
     assert_eq!(h.head(), 13);
-    h.key(CMD, Key::ArrowLeft);
+    h.row_edge(false);
     assert_eq!(h.head(), 8);
     h.key(CMD, Key::ArrowUp);
     assert_eq!(h.head(), 0);
     h.key(CMD, Key::ArrowDown);
     assert_eq!(h.head(), 13);
+}
+
+#[test]
+fn the_word_modifier_deletes_back_a_word() {
+    let mut h = Harness::new("alpha beta");
+    h.key(NONE, Key::End);
+    h.key(WORD, Key::Backspace);
+    assert_eq!(h.doc.text, "alpha ");
+    h.key(WORD, Key::Backspace);
+    assert_eq!(h.doc.text, "");
 }
 
 #[test]
@@ -183,11 +207,11 @@ fn a_wrapped_line_is_walked_row_by_row() {
         second_row > 10 && second_row < text.len() / 2,
         "{second_row}"
     );
-    h.key(CMD, Key::ArrowRight);
+    h.row_edge(true);
     let end = h.head();
     assert!(end > second_row && end < text.len(), "{end}");
     // The end of a row must not behave like the start of the next one.
-    h.key(CMD, Key::ArrowLeft);
+    h.row_edge(false);
     assert_eq!(h.head(), second_row);
     h.key(NONE, Key::ArrowUp);
     assert_eq!(h.head(), 0);
@@ -196,7 +220,7 @@ fn a_wrapped_line_is_walked_row_by_row() {
 #[test]
 fn selecting_copying_cutting_and_pasting() {
     let mut h = Harness::new("alpha beta");
-    h.key(ALT | SHIFT, Key::ArrowRight);
+    h.key(WORD | SHIFT, Key::ArrowRight);
     assert_eq!(h.selected(), "alpha");
     h.frame(vec![Event::Copy]);
     h.frame(vec![Event::Cut]);

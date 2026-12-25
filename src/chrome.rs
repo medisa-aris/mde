@@ -1,16 +1,31 @@
-//! The window header and tab bar, drawn to match macOS. The system title bar
-//! is hidden, so the header sits behind the window's traffic light buttons.
+//! The window header and tab bar. On macOS the system title bar is hidden, so
+//! the header sits behind the window's traffic light buttons and carries the
+//! document title. Elsewhere the system keeps its title bar and the header
+//! carries the menu bar instead.
 
 use egui::{Align2, CornerRadius, Rect, Sense, TextStyle, ThemePreference, pos2, vec2};
 
 use crate::app::View;
+use crate::menu::{self, Command};
 use crate::theme;
 
 pub const HEADER_HEIGHT: f32 = 38.0;
 const TAB_HEIGHT: f32 = 28.0;
 /// Room taken by the traffic light buttons.
+#[cfg(target_os = "macos")]
 const TRAFFIC_LIGHTS: f32 = 78.0;
 const SEGMENT: egui::Vec2 = vec2(72.0, 22.0);
+
+/// Where the header's own content starts, clear of the window's controls.
+#[cfg(target_os = "macos")]
+fn left_inset(fullscreen: bool) -> f32 {
+    if fullscreen { 12.0 } else { TRAFFIC_LIGHTS }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn left_inset(_fullscreen: bool) -> f32 {
+    8.0
+}
 
 pub struct Tab {
     pub id: u64,
@@ -38,13 +53,14 @@ fn label(
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub fn header(
     ui: &mut egui::Ui,
     title: &str,
     dirty: bool,
     view: &mut View,
     preference: &mut ThemePreference,
-) {
+) -> Vec<Command> {
     let colors = theme::Chrome::new(ui.visuals().dark_mode);
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover());
@@ -74,7 +90,7 @@ pub fn header(
         let selected = *view == choice;
         let response = ui
             .interact(area, ui.scope_id().with(("segment", i)), Sense::click())
-            .on_hover_text(format!("Cmd+{}", i + 1));
+            .on_hover_text(menu::shortcut(&format!("{}", i + 1)));
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, name)
         });
@@ -92,18 +108,32 @@ pub fn header(
     }
 
     let fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
-    let left = rect.left() + if fullscreen { 12.0 } else { TRAFFIC_LIGHTS };
-    let width = segments.left() - left - 12.0;
-    if width > 40.0 {
-        let text = if dirty {
-            format!("{title} — Edited")
-        } else {
-            title.to_owned()
-        };
-        let galley = label(ui, text, width, colors.text);
-        let at = pos2(left, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, colors.text);
-    }
+    let left = rect.left() + left_inset(fullscreen);
+    let right = segments.left() - 12.0;
+    let commands = if right - left > 40.0 {
+        #[cfg(target_os = "macos")]
+        {
+            let text = if dirty {
+                format!("{title} — Edited")
+            } else {
+                title.to_owned()
+            };
+            let galley = label(ui, text, right - left, colors.text);
+            let at = pos2(left, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(at, galley, colors.text);
+            Vec::new()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let area = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
+            let builder = egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::left_to_right(egui::Align::Center));
+            menu::bar(&mut ui.new_child(builder), *view, *preference)
+        }
+    } else {
+        Vec::new()
+    };
 
     let right = Rect::from_min_max(
         pos2(segments.right() + 8.0, rect.top()),
@@ -119,6 +149,7 @@ pub fn header(
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, colors.line),
     );
+    commands
 }
 
 /// Equal-width tabs across the window, with a button for a new one.
@@ -200,7 +231,7 @@ pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], active: usize) -> Option<TabActi
 
     let button = ui
         .interact(plus, ui.scope_id().with("new-tab"), Sense::click())
-        .on_hover_text("New (Cmd+N)");
+        .on_hover_text(format!("New ({})", menu::shortcut("N")));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New tab"));
     if button.hovered() {
         ui.painter().rect_filled(plus, 0.0, colors.raised);
