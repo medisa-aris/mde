@@ -63,7 +63,7 @@ high-performance one fails on some multi-GPU machines. Set
 - Quitting from the Dock menu or logging out may skip the unsaved-changes prompt.
 - The controls are drawn by the app to resemble each platform; they are not the
   system's own widgets.
-- No find and replace, folder sidebar, export or math.
+- No replace (find only), folder sidebar, export or math.
 
 ## Development
 
